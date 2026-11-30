@@ -1,0 +1,479 @@
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+import secrets
+import numpy as np
+from PIL import Image, ImageTk, ImageDraw
+import string
+
+
+class CryptoNoiseGeneratorApp:
+
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("Noise Cryptography Generator")
+        self.root.geometry("1260x740")
+        self.root.minsize(1020, 580)
+
+        self.letters = string.ascii_uppercase + "ÄÖÜß .?!,-"
+        self.num_symbols = len(self.letters)
+        self.basis_width = 200
+        self.variants_per_letter = 2500
+        self.basis_height = self.num_symbols * self.variants_per_letter
+        self.target_size = 1000
+
+        self.basis_matrix: np.ndarray | None = None
+        self.basis_image: Image.Image | None = None
+        self.target_image: Image.Image | None = None
+        self.embedded_positions: list[tuple[int, str]] = []
+
+        self.basis_photo: ImageTk.PhotoImage | None = None
+        self.target_photo: ImageTk.PhotoImage | None = None
+
+        self.highlight_var = tk.BooleanVar(value=False)
+        self.variants_var = tk.StringVar(value=str(self.variants_per_letter))
+        self.target_size_var = tk.StringVar(value=str(self.target_size))
+
+        self._build_ui()
+        self.generate_basis()
+
+    def _build_ui(self):
+        self.root.configure(bg="#1e293b")
+
+        main_frame = tk.Frame(self.root, bg="#1e293b")
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
+
+        toolbar = tk.Frame(main_frame, bg="#0f172a", padx=10, pady=8)
+        toolbar.pack(fill=tk.X, pady=(0, 12))
+
+        ttk.Button(
+            toolbar,
+            text="New Base",
+            command=self._on_new_basis
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        ttk.Button(
+            toolbar,
+            text="Load Base...",
+            command=self.load_basis_image
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        ttk.Button(
+            toolbar,
+            text="Save Base...",
+            command=self.save_basis_image
+        ).pack(side=tk.LEFT, padx=(0, 14))
+
+        tk.Label(
+            toolbar,
+            text="Codes/Char:",
+            fg="#cbd5e1",
+            bg="#0f172a",
+            font=("Segoe UI", 9, "bold")
+        ).pack(side=tk.LEFT, padx=(0, 4))
+
+        variants_combo = ttk.Combobox(
+            toolbar,
+            textvariable=self.variants_var,
+            values=["1000", "2500", "5000", "10000"],
+            width=6,
+            state="readonly"
+        )
+        variants_combo.pack(side=tk.LEFT, padx=(0, 14))
+        variants_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_variants_changed())
+
+        tk.Label(
+            toolbar,
+            text="Target Size (px):",
+            fg="#cbd5e1",
+            bg="#0f172a",
+            font=("Segoe UI", 9, "bold")
+        ).pack(side=tk.LEFT, padx=(0, 4))
+
+        target_size_combo = ttk.Combobox(
+            toolbar,
+            textvariable=self.target_size_var,
+            values=["250", "500", "750", "1000", "1500", "2000", "3000"],
+            width=6
+        )
+        target_size_combo.pack(side=tk.LEFT, padx=(0, 10))
+        target_size_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_target_size_changed())
+        target_size_combo.bind("<Return>", lambda _e: self._on_target_size_changed())
+        target_size_combo.bind("<FocusOut>", lambda _e: self._on_target_size_changed())
+
+        self.generate_target_btn = ttk.Button(
+            toolbar,
+            text=f"Generate {self.target_size}×{self.target_size}",
+            command=self.generate_target
+        )
+        self.generate_target_btn.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.save_target_btn = ttk.Button(
+            toolbar,
+            text=f"Save {self.target_size}×{self.target_size}...",
+            command=self.save_target_image
+        )
+        self.save_target_btn.pack(side=tk.LEFT, padx=(0, 14))
+
+        highlight_chk = tk.Checkbutton(
+            toolbar,
+            text="Highlight codes in preview",
+            variable=self.highlight_var,
+            command=self._render_target_preview,
+            bg="#0f172a",
+            fg="#cbd5e1",
+            selectcolor="#1e293b",
+            activebackground="#0f172a",
+            activeforeground="#f8fafc",
+            font=("Segoe UI", 9)
+        )
+        highlight_chk.pack(side=tk.RIGHT)
+
+        content_frame = tk.Frame(main_frame, bg="#1e293b")
+        content_frame.pack(fill=tk.BOTH, expand=True)
+
+        left_frame = tk.Frame(content_frame, bg="#1e293b")
+        left_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 15))
+
+        self.basis_header_label = tk.Label(
+            left_frame,
+            text=f"1. Base Image (200×{self.basis_height})",
+            fg="#f8fafc",
+            bg="#1e293b",
+            font=("Segoe UI", 10, "bold"),
+            anchor=tk.W
+        )
+        self.basis_header_label.pack(fill=tk.X, pady=(0, 6))
+
+        self.basis_canvas = tk.Canvas(
+            left_frame,
+            width=245,
+            bg="#0f172a",
+            highlightthickness=0
+        )
+        self.basis_canvas.pack(fill=tk.Y, expand=True)
+
+        mid_frame = tk.Frame(content_frame, bg="#1e293b", width=290)
+        mid_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 15))
+        mid_frame.pack_propagate(False)
+
+        tk.Label(
+            mid_frame,
+            text="2. Secret Message (A–Z, ÄÖÜß .?!,-)",
+            fg="#f8fafc",
+            bg="#1e293b",
+            font=("Segoe UI", 10, "bold"),
+            anchor=tk.W
+        ).pack(fill=tk.X, pady=(0, 6))
+
+        self.text_input = tk.Text(
+            mid_frame,
+            bg="#0f172a",
+            fg="#f8fafc",
+            insertbackground="#f8fafc",
+            font=("Consolas", 12),
+            wrap=tk.WORD,
+            relief=tk.FLAT,
+            padx=10,
+            pady=10
+        )
+        self.text_input.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+        self.text_input.insert("1.0", "HELLO WORLD! How are you ??")
+        self.text_input.bind("<KeyRelease>", self._on_text_changed)
+
+        self.info_label = tk.Label(
+            mid_frame,
+            text="Ready",
+            fg="#94a3b8",
+            bg="#1e293b",
+            font=("Segoe UI", 9),
+            anchor=tk.W
+        )
+        self.info_label.pack(fill=tk.X)
+
+        right_frame = tk.Frame(content_frame, bg="#1e293b")
+        right_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.target_header_label = tk.Label(
+            right_frame,
+            text=f"3. Encrypted Target Image ({self.target_size}×{self.target_size})",
+            fg="#f8fafc",
+            bg="#1e293b",
+            font=("Segoe UI", 10, "bold"),
+            anchor=tk.W
+        )
+        self.target_header_label.pack(fill=tk.X, pady=(0, 6))
+
+        self.target_canvas = tk.Canvas(
+            right_frame,
+            bg="#0f172a",
+            highlightthickness=0
+        )
+        self.target_canvas.pack(fill=tk.BOTH, expand=True)
+        self.target_canvas.bind("<Configure>", lambda _e: self._render_target_preview())
+
+    def _validate_and_apply_target_size(self) -> bool:
+        try:
+            raw_val = self.target_size_var.get().strip()
+            new_size = int(raw_val)
+            if new_size < 20 or new_size > 8000:
+                raise ValueError("Size out of valid range (20..8000)")
+            self.target_size = new_size
+            self.target_size_var.set(str(self.target_size))
+            self.generate_target_btn.config(text=f"Generate {self.target_size}×{self.target_size}")
+            self.save_target_btn.config(text=f"Save {self.target_size}×{self.target_size}...")
+            self.target_header_label.config(
+                text=f"3. Encrypted Target Image ({self.target_size}×{self.target_size})"
+            )
+            return True
+        except ValueError:
+            self.target_size_var.set(str(self.target_size))
+            messagebox.showerror(
+                "Invalid Target Size",
+                "Please enter a valid integer pixel size between 20 and 8000."
+            )
+            return False
+
+    def _on_target_size_changed(self):
+        self._validate_and_apply_target_size()
+
+    def _normalize_text(self, raw_text: str) -> str:
+        normalized_chars: list[str] = []
+        for ch in raw_text:
+            if ch == "ß":
+                normalized_chars.append("ß")
+            else:
+                normalized_chars.append(ch.upper())
+        return "".join(normalized_chars)
+
+    def _on_variants_changed(self):
+        try:
+            new_variants = int(self.variants_var.get())
+            if new_variants > 0 and new_variants != self.variants_per_letter:
+                self.variants_per_letter = new_variants
+                self.basis_height = self.num_symbols * self.variants_per_letter
+                self.generate_basis()
+        except ValueError:
+            pass
+
+    def _on_text_changed(self, _event=None):
+        raw_text = self._normalize_text(self.text_input.get("1.0", tk.END).rstrip("\r\n"))
+        filtered_chars = [c for c in raw_text if c in self.letters]
+        max_chars = (self.target_size * self.target_size) // self.basis_width
+        self.info_label.config(
+            text=f"Ready: {len(filtered_chars)} / max {max_chars} chars",
+            fg="#94a3b8"
+        )
+
+    def _on_new_basis(self):
+        self.generate_basis()
+
+    def _crypto_random_bytes(self, count: int) -> np.ndarray:
+        raw_bytes = secrets.token_bytes(count)
+        return np.frombuffer(raw_bytes, dtype=np.uint8).copy()
+
+    def generate_basis(self):
+        self.basis_height = self.num_symbols * self.variants_per_letter
+        total = self.basis_height * self.basis_width
+        self.basis_matrix = self._crypto_random_bytes(total).reshape(
+            (self.basis_height, self.basis_width)
+        )
+        self.basis_image = Image.fromarray(self.basis_matrix, mode="L")
+        self.basis_header_label.config(
+            text=f"1. Base Image (200×{self.basis_height} | {self.variants_per_letter}×)"
+        )
+        self._render_basis_preview()
+
+    def _render_basis_preview(self):
+        if self.basis_image is None:
+            return
+
+        self.basis_canvas.delete("all")
+        row_h = 16
+        img_w = 200
+        img_h = self.num_symbols * row_h
+
+        scaled_basis = self.basis_image.resize(
+            (img_w, img_h),
+            resample=Image.Resampling.NEAREST
+        )
+        self.basis_photo = ImageTk.PhotoImage(scaled_basis)
+
+        for idx, char in enumerate(self.letters):
+            y_center = idx * row_h + row_h // 2
+            display_char = "␣" if char == " " else char
+            self.basis_canvas.create_text(
+                18,
+                y_center,
+                text=f"{display_char}*",
+                fill="#94a3b8",
+                font=("Consolas", 8, "bold")
+            )
+
+        self.basis_canvas.create_image(36, 0, image=self.basis_photo, anchor=tk.NW)
+
+    def generate_target(self):
+        if self.basis_matrix is None:
+            return
+        if not self._validate_and_apply_target_size():
+            return
+
+        total_pixels = self.target_size * self.target_size
+        flat_canvas = self._crypto_random_bytes(total_pixels)
+
+        raw_text = self._normalize_text(self.text_input.get("1.0", tk.END).rstrip("\r\n"))
+        filtered_chars = [c for c in raw_text if c in self.letters]
+
+        self.embedded_positions.clear()
+        char_count = len(filtered_chars)
+        max_possible_chars = total_pixels // self.basis_width
+        chars_to_encode = filtered_chars[:max_possible_chars]
+        encode_count = len(chars_to_encode)
+
+        if encode_count > 0:
+            remaining_space = total_pixels - (encode_count * self.basis_width)
+            num_gaps = encode_count + 1
+            base_gap = remaining_space // num_gaps
+            jitter_range = max(1, int(base_gap * 0.45))
+
+            raw_gaps = []
+            for _ in range(num_gaps):
+                delta = secrets.randbelow(2 * jitter_range + 1) - jitter_range
+                raw_gaps.append(max(0, base_gap + delta))
+
+            current_sum = sum(raw_gaps)
+            if current_sum > 0:
+                scaled_gaps = [int(g * remaining_space / current_sum) for g in raw_gaps]
+                diff = remaining_space - sum(scaled_gaps)
+                for i in range(abs(diff)):
+                    idx = i % num_gaps
+                    scaled_gaps[idx] += 1 if diff > 0 else -1
+            else:
+                scaled_gaps = [base_gap] * num_gaps
+
+            cursor = scaled_gaps[0]
+            for idx, char in enumerate(chars_to_encode):
+                if cursor + self.basis_width > total_pixels:
+                    break
+                letter_idx = self.letters.index(char)
+                variant_idx = secrets.randbelow(self.variants_per_letter)
+                row_idx = letter_idx * self.variants_per_letter + variant_idx
+                flat_canvas[cursor:cursor + self.basis_width] = self.basis_matrix[row_idx]
+                self.embedded_positions.append((cursor, char))
+                cursor += self.basis_width + scaled_gaps[idx + 1]
+
+        encoded_count = len(self.embedded_positions)
+        if encoded_count < char_count:
+            self.info_label.config(
+                text=f"Warning: {encoded_count}/{char_count} characters (Image full!)",
+                fg="#f87171"
+            )
+        else:
+            self.info_label.config(
+                text=f"Encrypted: {encoded_count} characters ({self.variants_per_letter} codes/char)",
+                fg="#38bdf8"
+            )
+
+        target_matrix = flat_canvas.reshape((self.target_size, self.target_size))
+        self.target_image = Image.fromarray(target_matrix, mode="L")
+        self._render_target_preview()
+
+    def _render_target_preview(self):
+        if self.target_image is None:
+            return
+
+        canvas_w = self.target_canvas.winfo_width()
+        canvas_h = self.target_canvas.winfo_height()
+        if canvas_w < 10 or canvas_h < 10:
+            return
+
+        size = max(50, min(canvas_w, canvas_h))
+        img_size = self.target_image.width
+
+        if self.highlight_var.get() and self.embedded_positions:
+            overlay_img = self.target_image.convert("RGB")
+            draw = ImageDraw.Draw(overlay_img)
+            for start_pos, _char in self.embedded_positions:
+                end_pos = start_pos + self.basis_width - 1
+                y0, x0 = divmod(start_pos, img_size)
+                y1, x1 = divmod(end_pos, img_size)
+                if y0 == y1:
+                    draw.rectangle([x0, max(0, y0 - 1), x1, min(img_size - 1, y0 + 1)], fill=(56, 189, 248))
+                else:
+                    draw.rectangle([x0, max(0, y0 - 1), img_size - 1, min(img_size - 1, y0 + 1)], fill=(56, 189, 248))
+                    for mid_y in range(y0 + 1, y1):
+                        draw.rectangle([0, max(0, mid_y - 1), img_size - 1, min(img_size - 1, mid_y + 1)], fill=(56, 189, 248))
+                    draw.rectangle([0, max(0, y1 - 1), x1, min(img_size - 1, y1 + 1)], fill=(56, 189, 248))
+            preview = overlay_img.resize((size, size), resample=Image.Resampling.NEAREST)
+        else:
+            preview = self.target_image.resize((size, size), resample=Image.Resampling.NEAREST)
+
+        self.target_photo = ImageTk.PhotoImage(preview)
+
+        self.target_canvas.delete("all")
+        self.target_canvas.create_image(
+            canvas_w // 2,
+            canvas_h // 2,
+            image=self.target_photo,
+            anchor=tk.CENTER
+        )
+
+    def save_basis_image(self):
+        if self.basis_image is None:
+            return
+        file_path = filedialog.asksaveasfilename(
+            defaultextension=".png",
+            initialfile=f"base_200x{self.basis_height}_{self.variants_per_letter}x.png",
+            filetypes=[("PNG Image", "*.png"), ("All Files", "*.*")]
+        )
+        if file_path:
+            try:
+                self.basis_image.save(file_path)
+            except Exception as exc:
+                messagebox.showerror("Error", str(exc))
+
+    def load_basis_image(self):
+        file_path = filedialog.askopenfilename(
+            filetypes=[("Image Files", "*.png *.bmp *.tiff *.tif"), ("All Files", "*.*")]
+        )
+        if not file_path:
+            return
+        try:
+            loaded = Image.open(file_path).convert("L")
+            if loaded.width != self.basis_width or loaded.height % self.num_symbols != 0 or loaded.height == 0:
+                messagebox.showerror(
+                    "Invalid Size",
+                    f"The base image must be {self.basis_width} pixels wide and have a height divisible by {self.num_symbols} (found: {loaded.width}×{loaded.height})."
+                )
+                return
+            self.basis_height = loaded.height
+            self.variants_per_letter = loaded.height // self.num_symbols
+            self.variants_var.set(str(self.variants_per_letter))
+            self.basis_image = loaded
+            self.basis_matrix = np.array(loaded, dtype=np.uint8)
+            self.basis_header_label.config(
+                text=f"1. Base Image (200×{self.basis_height} | {self.variants_per_letter}×)"
+            )
+            self._render_basis_preview()
+        except Exception as exc:
+            messagebox.showerror("Error", str(exc))
+
+    def save_target_image(self):
+        if self.target_image is None:
+            return
+        w, h = self.target_image.size
+        file_path = filedialog.asksaveasfilename(
+            defaultextension=".png",
+            initialfile=f"target_{w}x{h}.png",
+            filetypes=[("PNG Image", "*.png"), ("All Files", "*.*")]
+        )
+        if file_path:
+            try:
+                self.target_image.save(file_path)
+            except Exception as exc:
+                messagebox.showerror("Error", str(exc))
+
+
+if __name__ == "__main__":
+    root_window = tk.Tk()
+    app = CryptoNoiseGeneratorApp(root_window)
+    root_window.mainloop()
